@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ruleta Navideña Nexo</title>
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0;background:#7c0d1c;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:16px}
+h1{color:#ffd75a;margin:8px 0}
+input,button{font-size:1.05rem;border-radius:30px;border:0;padding:12px 18px;width:100%;max-width:340px;box-sizing:border-box}
+button{background:#ffd75a;color:#4a0710;font-weight:700;margin-top:10px;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+.w{position:relative;width:min(86vw,340px);margin:24px auto}
+.w:before{content:"▼";position:absolute;top:-22px;left:0;right:0;font-size:30px;color:#ffd75a;z-index:1}
+svg{width:100%;display:block;transition:transform 4s cubic-bezier(.15,.7,.1,1)}
+svg text{font:700 17px system-ui,sans-serif;text-anchor:middle}
+#r{font-size:1.15rem;font-weight:700;min-height:5.5em;white-space:pre-line;max-width:420px;margin:12px auto}
+.panel{background:rgba(0,0,0,.28);border:1px solid rgba(255,215,90,.35);border-radius:16px;padding:14px;max-width:420px;margin:18px auto;text-align:left}
+.panel code{display:block;word-break:break-all;background:rgba(0,0,0,.35);padding:8px;border-radius:8px;margin-top:8px;font-size:.85rem}
+.muted{opacity:.8;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>🎄 NEXO 🎁</h1>
+<p>¡Que nadie se quede sin su regalito!</p>
+
+<div id="client-ui">
+  <input id="p" placeholder="Escribí el producto que elegiste" aria-label="Producto elegido">
+  <div class="w">
+    <svg id="s" viewBox="-105 -105 210 210">
+      <circle r="104" fill="#ffd75a"/>
+      <path fill="#0f6b3a" d="M0 0L-70.7-70.7A100 100 0 0 1 70.7-70.7Z"/>
+      <path fill="#fff" d="M0 0L70.7-70.7A100 100 0 0 1 70.7 70.7Z"/>
+      <path fill="#c8102e" d="M0 0L70.7 70.7A100 100 0 0 1-70.7 70.7Z"/>
+      <path fill="#f4b400" d="M0 0L-70.7 70.7A100 100 0 0 1-70.7-70.7Z"/>
+      <text y="-62" fill="#fff">50% OFF</text>
+      <text y="-62" fill="#7c0d1c" transform="rotate(90)">30% OFF</text>
+      <text y="-62" fill="#fff" transform="rotate(180)">20% OFF</text>
+      <text y="-62" fill="#222" transform="rotate(270)">De nuevo</text>
+      <circle r="14" fill="#ffd75a"/>
+    </svg>
+  </div>
+  <button id="b">¡GIRAR!</button>
+  <p id="r" aria-live="polite"></p>
+</div>
+
+<div id="admin-ui" class="panel" style="display:none">
+  <strong>Panel Nexo — Enlaces de un solo uso</strong>
+  <p class="muted">Generá un enlace distinto por cliente y guardalo en tu planilla de Google Sheets.</p>
+  <input id="client-label" placeholder="Ej: Cliente Juan (opcional)">
+  <button id="gen">Generar enlace único</button>
+  <button id="copy" type="button" style="display:none">Copiar enlace</button>
+  <code id="out">Todavía no generaste un enlace.</code>
+</div>
+
+<script>
+// Pegá aquí la URL /exec que te dio Google Apps Script:
+const API_URL = 'https://script.google.com/macros/s/AKfycbz_IeSXTFy16TxW5PETkqaGe-WZM5UnkWeLGo2nTlqIhlem9kVom5KYqRY9mypOWnJuSQ/exec';
+const SECRET_SALT = 'nexo0826';
+const SEGMENTS = ['50', '30', '20', null];
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const token = (params.get('t') || '').trim();
+const isAdmin = location.hash === '#admin';
+
+let turn = 0;
+let retriesLeft = 1;
+
+function storageKey(t) { return 'nexo_spin_' + t; }
+
+function lockUI(msg) {
+  $('r').textContent = msg;
+  $('b').disabled = true;
+  $('p').disabled = true;
+}
+
+async function signToken(raw) {
+  const data = new TextEncoder().encode(raw + ':' + SECRET_SALT);
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hash)).slice(0, 6).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyToken(t) {
+  const parts = t.split('.');
+  if (parts.length !== 2) return false;
+  const [raw, sig] = parts;
+  return (await signToken(raw)) === sig;
+}
+
+async function postApi(payload) {
+  if (!API_URL) return { ok: true, used: false };
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload)
+  });
+  return res.json();
+}
+
+async function initClient() {
+  if (!token || !(await verifyToken(token))) {
+    lockUI('🔒 Este enlace no es válido o ya venció.\nPedile a Nexo tu enlace personal.');
+    return;
+  }
+
+  try {
+    const saved = localStorage.getItem(storageKey(token));
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      lockUI(`⛔ Este enlace ya fue utilizado.\n${parsed.summary}`);
+      return;
+    }
+  } catch (e) {}
+
+  if (API_URL) {
+    try {
+      const status = await postApi({ action: 'check', token });
+      if (status.valid === false) {
+        lockUI('🔒 Este enlace no figura registrado en Nexo.');
+        return;
+      }
+      if (status.used) {
+        lockUI('⛔ Este enlace ya fue canjeado en otro dispositivo.');
+        return;
+      }
+    } catch (e) {}
+  }
+
+  $('b').onclick = async () => {
+    const product = $('p').value.trim();
+    if (!product) {
+      $('r').textContent = 'Primero escribí el producto 👆';
+      return;
+    }
+
+    $('b').disabled = true;
+    $('p').disabled = true;
+    $('r').textContent = 'Girando…';
+
+    const idx = Math.floor(Math.random() * SEGMENTS.length);
+    const prize = SEGMENTS[idx];
+    turn += 1800 + ((360 - idx * 90 - (turn % 360)) % 360);
+    $('s').style.transform = `rotate(${turn}deg)`;
+
+    setTimeout(async () => {
+      if (!prize && retriesLeft > 0) {
+        retriesLeft--;
+        $('r').textContent = '🔄 ¡Te tocó "De nuevo"! Tenés 1 giro extra.';
+        $('b').disabled = false;
+        $('p').disabled = false;
+        return;
+      }
+
+      const finalPrize = prize || '20';
+      const stamp = new Date().toLocaleString('es-AR');
+      const summary = `🎉 ¡Ganaste ${finalPrize}% de descuento!\nProducto: ${product}\nCódigo: ${token}\n${stamp}\n📸 Mandanos la captura`;
+
+      try {
+        localStorage.setItem(storageKey(token), JSON.stringify({ product, finalPrize, stamp, summary }));
+      } catch (e) {}
+
+      if (API_URL) {
+        try {
+          await postApi({ action: 'consume', token, product, prize: finalPrize });
+        } catch (e) {}
+      }
+
+      lockUI(summary);
+    }, 4100);
+  };
+}
+
+if (isAdmin) {
+  $('admin-ui').style.display = 'block';
+  $('gen').onclick = async () => {
+    const raw = (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7)).toUpperCase();
+    const sig = await signToken(raw);
+    const t = `${raw}.${sig}`;
+    const base = location.href.split('#')[0].split('?')[0];
+    const url = `${base}?t=${encodeURIComponent(t)}`;
+
+    $('out').textContent = 'Registrando enlace…';
+    try {
+      await postApi({ action: 'register', token: t, label: $('client-label').value.trim() });
+      $('out').textContent = url;
+      $('copy').style.display = 'block';
+      $('copy').onclick = () => navigator.clipboard?.writeText(url);
+    } catch (e) {
+      $('out').textContent = 'Error al registrar en Sheets. Revisá API_URL y permisos.';
+    }
+  };
+} else {
+  initClient();
+}
+</script>
+</body>
+</html>
